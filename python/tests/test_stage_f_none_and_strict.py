@@ -867,3 +867,32 @@ def test_put_many_error_leaves_non_credential_text_alone(uri):
     with pytest.raises(TypeError) as info:
         s3dlio.put_many([(uri, 42)])
     assert uri in str(info.value), str(info.value)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="O_DIRECT flag inspection requires Linux")
+def test_direct_filesystem_writer_opens_file_with_o_direct(tmp_path):
+    """The direct writer factory must actually open its file with O_DIRECT."""
+    import fcntl
+
+    target = tmp_path / "direct.bin"
+    writer = s3dlio.create_direct_filesystem_writer(file_uri(tmp_path, target.name))
+    try:
+        # A page-aligned write works with O_DIRECT and ensures the writer has opened the file.
+        writer.write_chunk(bytes(4096))
+
+        matching_fds = []
+        for fd_name in os.listdir("/proc/self/fd"):
+            try:
+                fd = int(fd_name)
+                if os.path.samefile(f"/proc/self/fd/{fd}", target):
+                    matching_fds.append(fd)
+            except (FileNotFoundError, OSError, ValueError):
+                continue
+
+        assert matching_fds, "direct writer did not leave the target file open"
+        flags = fcntl.fcntl(matching_fds[0], fcntl.F_GETFL)
+        assert flags & os.O_DIRECT, (
+            "create_direct_filesystem_writer opened the file without O_DIRECT"
+        )
+    finally:
+        writer.finalize()
